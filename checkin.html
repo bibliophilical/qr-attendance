@@ -265,8 +265,7 @@
 
       const claimedData = txResult.snapshot?.val();
 
-      // Allow the SAME device that just claimed this token to reload the page within CLAIM_WINDOW_MS
-      const isSameDeviceReopening =
+      const hasValidClaimForThisDevice =
         claimedData &&
         claimedData.status === "used" &&
         claimedData.claimedByDevice === deviceId &&
@@ -274,10 +273,10 @@
         now <= claimedData.claimExpiresAt &&
         !claimedData.completedAt;
 
-      if (!txResult.committed && !isSameDeviceReopening) {
-        subtitle.textContent = "QR code already scanned.";
+      if (!hasValidClaimForThisDevice) {
+        subtitle.textContent = "Invalid or already scanned QR code.";
         showAlert(
-          "This QR code was already scanned by someone else or has expired. Please scan the new QR code on the screen.",
+          "This QR code is invalid, already used by someone else, or has expired. Please scan the live QR code on the screen.",
           "error"
         );
         return;
