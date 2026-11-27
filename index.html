@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dynamic QR Attendance System</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 20px;
+    }
+    .card {
+      background: #1e293b;
+      border-radius: 16px;
+      padding: 32px;
+      max-width: 460px;
+      width: 100%;
+      text-align: center;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35);
+    }
+    h1 { margin: 0 0 10px; font-size: 1.5rem; }
+    p { margin: 0 0 24px; color: #94a3b8; font-size: 0.95rem; line-height: 1.5; }
+    .actions {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    a.btn {
+      display: block;
+      text-decoration: none;
+      padding: 14px 18px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 1rem;
+      transition: background 0.15s ease;
+    }
+    a.btn-primary {
+      background: #0284c7;
+      color: #ffffff;
+    }
+    a.btn-primary:hover { background: #0369a1; }
+    a.btn-secondary {
+      background: #334155;
+      color: #f8fafc;
+    }
+    a.btn-secondary:hover { background: #475569; }
+    .note {
+      margin-top: 20px;
+      font-size: 0.8rem;
+      color: #64748b;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Dynamic QR Attendance</h1>
+    <p>Launch the check-in kiosk screen to display rotating single-use QR codes for participants.</p>
+    <div class="actions">
+      <a href="display.html" class="btn btn-primary">Open QR Check-In Display</a>
+      <a href="checkin.html" class="btn btn-secondary">Open Participant Check-In Page</a>
+    </div>
+    <div class="note">
+      Note: Participants must scan the active QR code on the display screen to receive a valid one-time token.
+    </div>
+  </div>
+</body>
+</html>
