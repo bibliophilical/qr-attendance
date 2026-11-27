@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dynamic Attendance QR Display</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 20px;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+      max-width: 900px;
+      width: 100%;
+    }
+    @media (max-width: 720px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: #1e293b;
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+    h1 { margin: 0 0 8px; font-size: 1.4rem; }
+    p { margin: 0 0 20px; color: #94a3b8; font-size: 0.95rem; }
+    #qrcode {
+      background: #ffffff;
+      padding: 18px;
+      border-radius: 12px;
+      margin-bottom: 16px;
+      min-width: 256px;
+      min-height: 256px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .badge {
+      display: inline-block;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      background: #0284c7;
+      color: #fff;
+      margin-bottom: 10px;
+    }
+    .badge.rotating { background: #16a34a; }
+    .meta { font-size: 0.8rem; color: #64748b; word-break: break-all; }
+    .log-list {
+      width: 100%;
+      list-style: none;
+      padding: 0;
+      margin: 12px 0 0;
+      text-align: left;
+      max-height: 310px;
+      overflow-y: auto;
+      flex-grow: 1;
+    }
+    .log-list li {
+      background: #0f172a;
+      padding: 10px 14px;
+      border-radius: 8px;
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.9rem;
+    }
+    .log-time { color: #94a3b8; font-size: 0.8rem; }
+    .btn-row {
+      display: flex;
+      gap: 10px;
+      margin-top: 14px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    button {
+      background: #334155;
+      color: #f8fafc;
+      border: none;
+      padding: 9px 16px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+    button:hover { background: #475569; }
+    button.export-btn {
+      background: #16a34a;
+      color: #ffffff;
+    }
+    button.export-btn:hover { background: #15803d; }
+    button:disabled {
+      background: #334155;
+      color: #64748b;
+      cursor: not-allowed;
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <!-- Left Card: Live Dynamic QR Code -->
+    <div class="card">
+      <h1>Scan to Check In</h1>
+      <p>This QR code refreshes automatically after every scan.</p>
+      <div id="statusBadge" class="badge">Ready for scan</div>
+      <div id="qrcode"></div>
+      <div class="meta" id="tokenInfo">Initializing...</div>
+      <div class="btn-row">
+        <button id="forceRefreshBtn" type="button">Force New QR Code</button>
+      </div>
+    </div>
+
+    <!-- Right Card: Live Check-In Feed + CSV Export -->
+    <div class="card">
+      <h1>Live Attendees (<span id="count">0</span>)</h1>
+      <p id="sessionLabel">Session: loading...</p>
+      <ul class="log-list" id="attendanceList"></ul>
+      <div class="btn-row">
+        <button id="exportCsvBtn" class="export-btn" type="button" disabled>Export CSV (0)</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+    import {
+      getDatabase,
+      ref,
+      set,
+      onValue,
+      off,
+      update
+    } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+
+    // 1. PASTE YOUR FIREBASE CONFIG HERE
+    const firebaseConfig = {
+    apiKey: "AIzaSyDuo75eXKWNVbMbGKaiGn26LK-x8wGSGq4",
+    authDomain: "qr-attendance-970c6.firebaseapp.com",
+    databaseURL: "https://qr-attendance-970c6-default-rtdb.asia-southeast1.firebasedatabase.app",
+    projectId: "qr-attendance-970c6",
+    storageBucket: "qr-attendance-970c6.firebasestorage.app",
+    messagingSenderId: "123158041527",
+    appId: "1:123158041527:web:4ad6168e485ef969a14e32"
+  };
+
+    // 2. CHANGE THIS PER EVENT / SESSION (must match checkin.html)
+    const SESSION_ID = "PEDATED_2026";
+
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+
+    const CHECKIN_BASE_URL = new URL("checkin.html", window.location.href).href;
+    const AUTO_EXPIRE_MS = 45000;
+
+    const qrContainer = document.getElementById("qrcode");
+    const statusBadge = document.getElementById("statusBadge");
+    const tokenInfo = document.getElementById("tokenInfo");
+    const sessionLabel = document.getElementById("sessionLabel");
+    const attendanceList = document.getElementById("attendanceList");
+    const countEl = document.getElementById("count");
+    const exportCsvBtn = document.getElementById("exportCsvBtn");
+
+    sessionLabel.textContent = `Session: ${SESSION_ID}`;
+
+    let currentTokenRef = null;
+    let fallbackTimer = null;
+    let latestEntries = [];
+
+    function generateTokenId() {
+      return crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+    }
+
+    async function issueNewQRCode(reason = "Ready for scan") {
+      if (currentTokenRef) off(currentTokenRef);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+
+      const token = generateTokenId();
+      const createdAt = Date.now();
+      const expiresAt = createdAt + AUTO_EXPIRE_MS;
+
+      currentTokenRef = ref(db, `sessions/${SESSION_ID}/tokens/${token}`);
+
+      await set(currentTokenRef, {
+        status: "active",
+        createdAt,
+        expiresAt
+      });
+
+      const checkinUrl = `${CHECKIN_BASE_URL}?token=${token}`;
+      qrContainer.innerHTML = "";
+      new QRCode(qrContainer, {
+        text: checkinUrl,
+        width: 220,
+        height: 220,
+        colorDark: "#0f172a",
+        colorLight: "#ffffff",
+        correctLevel: QRCode.CorrectLevel.M
+      });
+
+      statusBadge.textContent = reason;
+      statusBadge.classList.remove("rotating");
+      tokenInfo.textContent = `Active Token: ${token}`;
+
+      onValue(currentTokenRef, (snapshot) => {
+        const data = snapshot.val();
+        if (data && data.status === "used") {
+          statusBadge.textContent = "Scan detected! Rotating QR...";
+          statusBadge.classList.add("rotating");
+          setTimeout(() => {
+            issueNewQRCode("Ready for next person");
+          }, 400);
+        }
+      });
+
+      fallbackTimer = setTimeout(async () => {
+        await update(currentTokenRef, { status: "expired" });
+        issueNewQRCode("Refreshed (timeout)");
+      }, AUTO_EXPIRE_MS);
+    }
+
+    const attendanceRef = ref(db, `sessions/${SESSION_ID}/attendance`);
+    onValue(attendanceRef, (snapshot) => {
+      const data = snapshot.val() || {};
+      latestEntries = Object.values(data).sort((a, b) => b.checkedInAt - a.checkedInAt);
+      countEl.textContent = latestEntries.length;
+      exportCsvBtn.textContent = `Export CSV (${latestEntries.length})`;
+      exportCsvBtn.disabled = latestEntries.length === 0;
+
+      attendanceList.innerHTML = latestEntries
+        .map((item) => {
+          const timeStr = new Date(item.checkedInAt).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit"
+          });
+          return `
+            <li>
+              <div>
+                <strong>${escapeHtml(item.name)}</strong>
+                <div class="log-time">ID: ${escapeHtml(item.participantId)}</div>
+              </div>
+              <span class="log-time">${timeStr}</span>
+            </li>
+          `;
+        })
+        .join("");
+    });
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function escapeCsv(val) {
+      const str = String(val ?? "");
+      if (/[",\n\r]/.test(str)) {
+        return `"${str.replace(/"/g, '""')}"`;
+      }
+      return str;
+    }
+
+    function downloadAttendanceCsv() {
+      if (!latestEntries.length) return;
+
+      const chronological = [...latestEntries].sort((a, b) => a.checkedInAt - b.checkedInAt);
+      const headers = ["No", "Full Name", "Participant ID", "Check-In Date", "Check-In Time", "Token Used"];
+      const rows = chronological.map((item, idx) => {
+        const dt = new Date(item.checkedInAt);
+        return [
+          idx + 1,
+          item.name,
+          item.participantId,
+          dt.toLocaleDateString("en-CA"),
+          dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+          item.tokenUsed || ""
+        ].map(escapeCsv).join(",");
+      });
+
+      const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\r\n");
+      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+
+      const dateTag = new Date().toISOString().slice(0, 10);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `attendance_${SESSION_ID}_${dateTag}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    }
+
+    document.getElementById("forceRefreshBtn").addEventListener("click", () => {
+      issueNewQRCode("Manually refreshed");
+    });
+
+    exportCsvBtn.addEventListener("click", downloadAttendanceCsv);
+
+    issueNewQRCode();
+  </script>
+</body>
+</html>

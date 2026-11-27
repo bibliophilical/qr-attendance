@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Event Check-In</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      background: #f1f5f9;
+      color: #0f172a;
+      padding: 20px;
+    }
+    .card {
+      background: #ffffff;
+      border-radius: 16px;
+      padding: 28px;
+      max-width: 420px;
+      width: 100%;
+      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.08);
+    }
+    h1 { margin: 0 0 8px; font-size: 1.35rem; }
+    p { margin: 0 0 20px; color: #475569; font-size: 0.95rem; }
+    label {
+      display: block;
+      font-weight: 600;
+      font-size: 0.85rem;
+      margin-bottom: 6px;
+    }
+    input {
+      width: 100%;
+      padding: 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      font-size: 1rem;
+      margin-bottom: 16px;
+    }
+    input:focus { outline: 2px solid #0284c7; border-color: transparent; }
+    button {
+      width: 100%;
+      padding: 13px;
+      background: #0284c7;
+      color: #ffffff;
+      border: none;
+      border-radius: 10px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: #0369a1; }
+    button.btn-secondary {
+      background: #e2e8f0;
+      color: #0f172a;
+      margin-top: 10px;
+    }
+    button.btn-secondary:hover { background: #cbd5e1; }
+    button:disabled { background: #94a3b8; cursor: not-allowed; }
+    .alert {
+      padding: 14px;
+      border-radius: 10px;
+      font-size: 0.95rem;
+      line-height: 1.45;
+    }
+    .alert.error { background: #fee2e2; color: #991b1b; }
+    .alert.success { background: #dcfce7; color: #166534; }
+    .saved-box {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 18px;
+    }
+    .saved-row {
+      margin-bottom: 8px;
+      font-size: 0.95rem;
+    }
+    .saved-row:last-child { margin-bottom: 0; }
+    .saved-label {
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #64748b;
+      display: block;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Attendance Check-In</h1>
+    <p id="subtitle">Verifying your QR code and device...</p>
+
+    <div id="statusBox" class="alert hidden"></div>
+
+    <!-- Fast One-Tap Check-In for Returning Attendees -->
+    <div id="returningBox" class="hidden">
+      <div class="saved-box">
+        <div class="saved-row">
+          <span class="saved-label">Saved Name</span>
+          <strong id="savedNameText"></strong>
+        </div>
+        <div class="saved-row">
+          <span class="saved-label">Saved ID</span>
+          <strong id="savedIdText"></strong>
+        </div>
+      </div>
+      <button id="quickConfirmBtn" type="button">Quick Check In with Saved Details</button>
+      <button id="editDetailsBtn" class="btn-secondary" type="button">Use Different Details</button>
+    </div>
+
+    <!-- Standard Form for First-Time Attendees or Editing Details -->
+    <form id="checkinForm" class="hidden">
+      <label for="fullName">NAMA PENUH</label>
+      <input id="fullName" type="text" placeholder="e.g., Ahmad Amirul" required />
+
+      <label for="participantId">NO. MATRIKS</label>
+      <input id="participantId" type="text" placeholder="e.g., D202610123" required />
+
+      <button id="submitBtn" type="submit">Confirm Attendance</button>
+    </form>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+    import {
+      getDatabase,
+      ref,
+      get,
+      set,
+      runTransaction
+    } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+
+    // 1. PASTE THE SAME FIREBASE CONFIG HERE
+    const firebaseConfig = {
+    apiKey: "AIzaSyDuo75eXKWNVbMbGKaiGn26LK-x8wGSGq4",
+    authDomain: "qr-attendance-970c6.firebaseapp.com",
+    databaseURL: "https://qr-attendance-970c6-default-rtdb.asia-southeast1.firebasedatabase.app",
+    projectId: "qr-attendance-970c6",
+    storageBucket: "qr-attendance-970c6.firebasestorage.app",
+    messagingSenderId: "123158041527",
+    appId: "1:123158041527:web:4ad6168e485ef969a14e32"
+  };
+
+    // 2. CHANGE THIS PER EVENT / SESSION (e.g., "event_2026_11_27_am" or "session_2")
+    const SESSION_ID = "PEDATED_2026";
+
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+
+    const subtitle = document.getElementById("subtitle");
+    const statusBox = document.getElementById("statusBox");
+    const returningBox = document.getElementById("returningBox");
+    const savedNameText = document.getElementById("savedNameText");
+    const savedIdText = document.getElementById("savedIdText");
+    const quickConfirmBtn = document.getElementById("quickConfirmBtn");
+    const editDetailsBtn = document.getElementById("editDetailsBtn");
+    const form = document.getElementById("checkinForm");
+    const submitBtn = document.getElementById("submitBtn");
+
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get("token");
+
+    // Persistent device ID across events
+    const DEVICE_STORAGE_KEY = "qr_attendance_device_id_v1";
+    // Cached attendee profile across events
+    const PROFILE_STORAGE_KEY = "qr_attendance_saved_profile_v1";
+
+    function getOrCreateDeviceId() {
+      let existing = localStorage.getItem(DEVICE_STORAGE_KEY);
+      if (!existing) {
+        existing = "dev_" + crypto.randomUUID().replace(/-/g, "");
+        localStorage.setItem(DEVICE_STORAGE_KEY, existing);
+      }
+      return existing;
+    }
+
+    function getSavedProfile() {
+      try {
+        const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.name && parsed.participantId) {
+          return parsed;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    }
+
+    function saveProfile(name, participantId) {
+      localStorage.setItem(
+        PROFILE_STORAGE_KEY,
+        JSON.stringify({ name, participantId })
+      );
+    }
+
+    const deviceId = getOrCreateDeviceId();
+    const savedProfile = getSavedProfile();
+
+    function showAlert(message, type) {
+      statusBox.textContent = message;
+      statusBox.className = `alert ${type}`;
+      statusBox.classList.remove("hidden");
+    }
+
+    function showInputArea() {
+      if (savedProfile) {
+        savedNameText.textContent = savedProfile.name;
+        savedIdText.textContent = savedProfile.participantId;
+        document.getElementById("fullName").value = savedProfile.name;
+        document.getElementById("participantId").value = savedProfile.participantId;
+        subtitle.textContent = "Welcome back! Confirm your saved details or edit them.";
+        returningBox.classList.remove("hidden");
+        form.classList.add("hidden");
+      } else {
+        subtitle.textContent = "Enter your details below to record your attendance.";
+        returningBox.classList.add("hidden");
+        form.classList.remove("hidden");
+      }
+    }
+
+    async function verifyInitialState() {
+      // Check if this device ALREADY checked into THIS specific event session
+      const deviceSnap = await get(ref(db, `sessions/${SESSION_ID}/deviceCheckins/${deviceId}`));
+      if (deviceSnap.exists()) {
+        const usedBy = deviceSnap.val();
+        subtitle.textContent = "Already checked in for this session.";
+        showAlert(
+          `This device has already checked in for this session (${usedBy.name || usedBy.participantId}). Only one check-in per device is allowed per session.`,
+          "error"
+        );
+        return;
+      }
+
+      if (!token) {
+        subtitle.textContent = "Invalid link.";
+        showAlert("No check-in token found. Please scan the live QR code at the venue.", "error");
+        return;
+      }
+
+      const tokenRef = ref(db, `sessions/${SESSION_ID}/tokens/${token}`);
+      const snap = await get(tokenRef);
+
+      if (!snap.exists()) {
+        subtitle.textContent = "Invalid QR code.";
+        showAlert("This QR code is not recognized for this session. Please scan the screen again.", "error");
+        return;
+      }
+
+      const data = snap.val();
+      if (data.status !== "active" || Date.now() > data.expiresAt) {
+        subtitle.textContent = "QR code expired.";
+        showAlert("This QR code was already used or has expired. Please scan the new QR code on screen.", "error");
+        return;
+      }
+
+      showInputArea();
+    }
+
+    async function processCheckIn(name, rawId) {
+      const cleanName = name.trim();
+      const cleanId = rawId.trim();
+      const safeIdKey = cleanId.toUpperCase().replace(/[.#$\[\]\/]/g, "_");
+
+      quickConfirmBtn.disabled = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Submitting...";
+
+      try {
+        // Re-check device in THIS session
+        const deviceSnap = await get(ref(db, `sessions/${SESSION_ID}/deviceCheckins/${deviceId}`));
+        if (deviceSnap.exists()) {
+          returningBox.classList.add("hidden");
+          form.classList.add("hidden");
+          subtitle.textContent = "Already checked in.";
+          showAlert("This device has already been used for a check-in in this session.", "error");
+          return;
+        }
+
+        // Check duplicate participant ID in THIS session
+        const existingAttendance = await get(ref(db, `sessions/${SESSION_ID}/attendance/${safeIdKey}`));
+        if (existingAttendance.exists()) {
+          returningBox.classList.add("hidden");
+          form.classList.add("hidden");
+          subtitle.textContent = "Already checked in.";
+          showAlert(`ID ${cleanId} has already been recorded for this session.`, "error");
+          return;
+        }
+
+        // Atomically claim the single-use QR token for THIS session
+        const tokenRef = ref(db, `sessions/${SESSION_ID}/tokens/${token}`);
+        const txResult = await runTransaction(tokenRef, (currentData) => {
+          if (!currentData) return currentData;
+          if (currentData.status !== "active" || Date.now() > currentData.expiresAt) {
+            return;
+          }
+          return {
+            ...currentData,
+            status: "used",
+            usedAt: Date.now(),
+            usedBy: safeIdKey,
+            deviceId
+          };
+        });
+
+        if (!txResult.committed || txResult.snapshot.val()?.status !== "used") {
+          returningBox.classList.add("hidden");
+          form.classList.add("hidden");
+          subtitle.textContent = "QR code already claimed.";
+          showAlert("Someone else just scanned this QR code before you submitted. Please scan the refreshed QR code on the screen.", "error");
+          return;
+        }
+
+        const now = Date.now();
+
+        await set(ref(db, `sessions/${SESSION_ID}/attendance/${safeIdKey}`), {
+          name: cleanName,
+          participantId: cleanId,
+          tokenUsed: token,
+          deviceId,
+          checkedInAt: now
+        });
+
+        await set(ref(db, `sessions/${SESSION_ID}/deviceCheckins/${deviceId}`), {
+          name: cleanName,
+          participantId: cleanId,
+          tokenUsed: token,
+          checkedInAt: now
+        });
+
+        // Cache profile locally on the device for future events
+        saveProfile(cleanName, cleanId);
+
+        returningBox.classList.add("hidden");
+        form.classList.add("hidden");
+        subtitle.textContent = "Check-in complete!";
+        showAlert(`Thank you, ${cleanName}! Your attendance (${cleanId}) has been recorded.`, "success");
+      } catch (err) {
+        console.error(err);
+        showAlert("Network or permission error. Please try again.", "error");
+        quickConfirmBtn.disabled = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Confirm Attendance";
+      }
+    }
+
+    quickConfirmBtn.addEventListener("click", () => {
+      if (savedProfile) {
+        processCheckIn(savedProfile.name, savedProfile.participantId);
+      }
+    });
+
+    editDetailsBtn.addEventListener("click", () => {
+      returningBox.classList.add("hidden");
+      form.classList.remove("hidden");
+      subtitle.textContent = "Update your details below.";
+    });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = document.getElementById("fullName").value;
+      const rawId = document.getElementById("participantId").value;
+      await processCheckIn(name, rawId);
+    });
+
+    verifyInitialState();
+  </script>
+</body>
+</html>
