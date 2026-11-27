@@ -115,10 +115,10 @@
 
     <!-- Standard Form for First-Time Attendees or Editing Details -->
     <form id="checkinForm" class="hidden">
-      <label for="fullName">NAMA PENUH</label>
+      <label for="fullName">Full Name</label>
       <input id="fullName" type="text" placeholder="e.g., Ahmad Amirul" required />
 
-      <label for="participantId">NO. MATRIKS</label>
+      <label for="participantId">Matric / Staff / IC ID</label>
       <input id="participantId" type="text" placeholder="e.g., D202610123" required />
 
       <button id="submitBtn" type="submit">Confirm Attendance</button>
@@ -146,8 +146,10 @@
     appId: "1:123158041527:web:4ad6168e485ef969a14e32"
   };
 
-    // 2. CHANGE THIS PER EVENT / SESSION (e.g., "event_2026_11_27_am" or "session_2")
-    const SESSION_ID = "SUKANEKA_JOMBLO";
+    // 2. CHANGE THIS PER EVENT / SESSION (must match display.html)
+    const SESSION_ID = "BABI_TERBANG";
+    // How long this device has to complete the form after claiming the token (3 minutes)
+    const CLAIM_WINDOW_MS = 180000;
 
     const app = initializeApp(firebaseConfig);
     const db = getDatabase(app);
@@ -165,9 +167,7 @@
     const params = new URLSearchParams(window.location.search);
     const token = params.get("token");
 
-    // Persistent device ID across events
     const DEVICE_STORAGE_KEY = "qr_attendance_device_id_v1";
-    // Cached attendee profile across events
     const PROFILE_STORAGE_KEY = "qr_attendance_saved_profile_v1";
 
     function getOrCreateDeviceId() {
@@ -202,6 +202,7 @@
 
     const deviceId = getOrCreateDeviceId();
     const savedProfile = getSavedProfile();
+    let claimExpiresAt = null;
 
     function showAlert(message, type) {
       statusBox.textContent = message;
@@ -215,18 +216,18 @@
         savedIdText.textContent = savedProfile.participantId;
         document.getElementById("fullName").value = savedProfile.name;
         document.getElementById("participantId").value = savedProfile.participantId;
-        subtitle.textContent = "Welcome back! Confirm your saved details or edit them.";
+        subtitle.textContent = "QR locked for you! Confirm your saved details or edit them.";
         returningBox.classList.remove("hidden");
         form.classList.add("hidden");
       } else {
-        subtitle.textContent = "Enter your details below to record your attendance.";
+        subtitle.textContent = "QR locked for you! Enter your details below to finish check-in.";
         returningBox.classList.add("hidden");
         form.classList.remove("hidden");
       }
     }
 
-    async function verifyInitialState() {
-      // Check if this device ALREADY checked into THIS specific event session
+    async function verifyAndClaimOnOpen() {
+      // 1. Check if this device already checked in for THIS session
       const deviceSnap = await get(ref(db, `sessions/${SESSION_ID}/deviceCheckins/${deviceId}`));
       if (deviceSnap.exists()) {
         const usedBy = deviceSnap.val();
@@ -245,21 +246,44 @@
       }
 
       const tokenRef = ref(db, `sessions/${SESSION_ID}/tokens/${token}`);
-      const snap = await get(tokenRef);
+      const now = Date.now();
 
-      if (!snap.exists()) {
-        subtitle.textContent = "Invalid QR code.";
-        showAlert("This QR code is not recognized for this session. Please scan the screen again.", "error");
+      // 2. Atomically lock/consume the token the moment the link is opened
+      const txResult = await runTransaction(tokenRef, (currentData) => {
+        if (!currentData) return currentData;
+        if (currentData.status !== "active" || now > currentData.expiresAt) {
+          return; // Abort if already claimed, used, or expired
+        }
+        return {
+          ...currentData,
+          status: "used",
+          claimedAt: now,
+          claimedByDevice: deviceId,
+          claimExpiresAt: now + CLAIM_WINDOW_MS
+        };
+      });
+
+      const claimedData = txResult.snapshot?.val();
+
+      // Allow the SAME device that just claimed this token to reload the page within CLAIM_WINDOW_MS
+      const isSameDeviceReopening =
+        claimedData &&
+        claimedData.status === "used" &&
+        claimedData.claimedByDevice === deviceId &&
+        typeof claimedData.claimExpiresAt === "number" &&
+        now <= claimedData.claimExpiresAt &&
+        !claimedData.completedAt;
+
+      if (!txResult.committed && !isSameDeviceReopening) {
+        subtitle.textContent = "QR code already scanned.";
+        showAlert(
+          "This QR code was already scanned by someone else or has expired. Please scan the new QR code on the screen.",
+          "error"
+        );
         return;
       }
 
-      const data = snap.val();
-      if (data.status !== "active" || Date.now() > data.expiresAt) {
-        subtitle.textContent = "QR code expired.";
-        showAlert("This QR code was already used or has expired. Please scan the new QR code on screen.", "error");
-        return;
-      }
-
+      claimExpiresAt = claimedData?.claimExpiresAt || (now + CLAIM_WINDOW_MS);
       showInputArea();
     }
 
@@ -273,6 +297,14 @@
       submitBtn.textContent = "Submitting...";
 
       try {
+        if (claimExpiresAt && Date.now() > claimExpiresAt) {
+          returningBox.classList.add("hidden");
+          form.classList.add("hidden");
+          subtitle.textContent = "Check-in window expired.";
+          showAlert("Too much time passed after scanning. Please scan the current QR code on the screen.", "error");
+          return;
+        }
+
         // Re-check device in THIS session
         const deviceSnap = await get(ref(db, `sessions/${SESSION_ID}/deviceCheckins/${deviceId}`));
         if (deviceSnap.exists()) {
@@ -293,30 +325,6 @@
           return;
         }
 
-        // Atomically claim the single-use QR token for THIS session
-        const tokenRef = ref(db, `sessions/${SESSION_ID}/tokens/${token}`);
-        const txResult = await runTransaction(tokenRef, (currentData) => {
-          if (!currentData) return currentData;
-          if (currentData.status !== "active" || Date.now() > currentData.expiresAt) {
-            return;
-          }
-          return {
-            ...currentData,
-            status: "used",
-            usedAt: Date.now(),
-            usedBy: safeIdKey,
-            deviceId
-          };
-        });
-
-        if (!txResult.committed || txResult.snapshot.val()?.status !== "used") {
-          returningBox.classList.add("hidden");
-          form.classList.add("hidden");
-          subtitle.textContent = "QR code already claimed.";
-          showAlert("Someone else just scanned this QR code before you submitted. Please scan the refreshed QR code on the screen.", "error");
-          return;
-        }
-
         const now = Date.now();
 
         await set(ref(db, `sessions/${SESSION_ID}/attendance/${safeIdKey}`), {
@@ -333,6 +341,9 @@
           tokenUsed: token,
           checkedInAt: now
         });
+
+        // Mark token as completed so this device can't reuse the link after submitting
+        await set(ref(db, `sessions/${SESSION_ID}/tokens/${token}/completedAt`), now);
 
         // Cache profile locally on the device for future events
         saveProfile(cleanName, cleanId);
@@ -369,7 +380,7 @@
       await processCheckIn(name, rawId);
     });
 
-    verifyInitialState();
+    verifyAndClaimOnOpen();
   </script>
 </body>
 </html>
