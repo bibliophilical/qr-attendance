@@ -43,7 +43,7 @@
       background: #ffffff;
       padding: 18px;
       border-radius: 12px;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
       min-width: 256px;
       min-height: 256px;
       display: flex;
@@ -61,6 +61,22 @@
       margin-bottom: 10px;
     }
     .badge.rotating { background: #16a34a; }
+    .countdown-box {
+      font-size: 0.9rem;
+      color: #e2e8f0;
+      background: #0f172a;
+      padding: 6px 14px;
+      border-radius: 8px;
+      margin-bottom: 10px;
+    }
+    .countdown-box span {
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: #38bdf8;
+    }
+    .countdown-box.urgent span {
+      color: #f87171;
+    }
     .meta { font-size: 0.8rem; color: #64748b; word-break: break-all; }
     .log-list {
       width: 100%;
@@ -121,6 +137,7 @@
       <p>This QR code refreshes automatically after every scan.</p>
       <div id="statusBadge" class="badge">Ready for scan</div>
       <div id="qrcode"></div>
+      <div id="countdownBox" class="countdown-box">Next refresh in: <span id="countdownVal">45s</span></div>
       <div class="meta" id="tokenInfo">Initializing...</div>
       <div class="btn-row">
         <button id="forceRefreshBtn" type="button">Force New QR Code</button>
@@ -151,14 +168,14 @@
 
     // 1. PASTE YOUR FIREBASE CONFIG HERE
     const firebaseConfig = {
-    apiKey: "AIzaSyDuo75eXKWNVbMbGKaiGn26LK-x8wGSGq4",
-    authDomain: "qr-attendance-970c6.firebaseapp.com",
-    databaseURL: "https://qr-attendance-970c6-default-rtdb.asia-southeast1.firebasedatabase.app",
-    projectId: "qr-attendance-970c6",
-    storageBucket: "qr-attendance-970c6.firebasestorage.app",
-    messagingSenderId: "123158041527",
-    appId: "1:123158041527:web:4ad6168e485ef969a14e32"
-  };
+      apiKey: "AIzaSyDuo75eXKWNVbMbGKaiGn26LK-x8wGSGq4",
+      authDomain: "qr-attendance-970c6.firebaseapp.com",
+      databaseURL: "https://qr-attendance-970c6-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "qr-attendance-970c6",
+      storageBucket: "qr-attendance-970c6.firebasestorage.app",
+      messagingSenderId: "123158041527",
+      appId: "1:123158041527:web:4ad6168e485ef969a14e32"
+    };
 
     // 2. CHANGE THIS PER EVENT / SESSION (must match checkin.html)
     const SESSION_ID = "BABI_TERBANG";
@@ -171,6 +188,8 @@
 
     const qrContainer = document.getElementById("qrcode");
     const statusBadge = document.getElementById("statusBadge");
+    const countdownBox = document.getElementById("countdownBox");
+    const countdownVal = document.getElementById("countdownVal");
     const tokenInfo = document.getElementById("tokenInfo");
     const sessionLabel = document.getElementById("sessionLabel");
     const attendanceList = document.getElementById("attendanceList");
@@ -181,15 +200,39 @@
 
     let currentTokenRef = null;
     let fallbackTimer = null;
+    let countdownInterval = null;
     let latestEntries = [];
 
     function generateTokenId() {
       return crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     }
 
+    function stopTimers() {
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      if (countdownInterval) {
+        clearInterval(countdownInterval);
+        countdownInterval = null;
+      }
+    }
+
+    function startCountdown(expiresAt) {
+      function renderRemaining() {
+        const remainingMs = Math.max(0, expiresAt - Date.now());
+        const remainingSec = Math.ceil(remainingMs / 1000);
+        countdownVal.textContent = `${remainingSec}s`;
+        countdownBox.classList.toggle("urgent", remainingSec <= 10);
+      }
+
+      renderRemaining();
+      countdownInterval = setInterval(renderRemaining, 250);
+    }
+
     async function issueNewQRCode(reason = "Ready for scan") {
       if (currentTokenRef) off(currentTokenRef);
-      if (fallbackTimer) clearTimeout(fallbackTimer);
+      stopTimers();
 
       const token = generateTokenId();
       const createdAt = Date.now();
@@ -217,10 +260,13 @@
       statusBadge.textContent = reason;
       statusBadge.classList.remove("rotating");
       tokenInfo.textContent = `Active Token: ${token}`;
+      startCountdown(expiresAt);
 
       onValue(currentTokenRef, (snapshot) => {
         const data = snapshot.val();
         if (data && data.status === "used") {
+          stopTimers();
+          countdownVal.textContent = "0s";
           statusBadge.textContent = "Scan detected! Rotating QR...";
           statusBadge.classList.add("rotating");
           setTimeout(() => {
